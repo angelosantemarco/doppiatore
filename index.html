@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Doppiatore">
+<meta name="theme-color" content="#0f1720">
+<title>Doppiatore</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#0f1720);--card:light-dark(#fff,#18222e);--ink:light-dark(#101418,#e8edf2);--mut:light-dark(#5b6670,#93a0ad);--line:light-dark(#dde2e7,#2a3644);--acc:#1f9d6b;--warn:#d9822b}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 14px 40px}
+h1{font-size:24px;margin:14px 0 4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+label{display:block;font-size:14px;color:var(--mut);margin:10px 0 4px}
+input,select,button{font:inherit;font-size:16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:10px 12px;width:100%;min-height:44px}
+button{background:var(--acc);color:#fff;border:0;font-weight:600;cursor:pointer}
+button.sec{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px;align-items:end}.row>*{flex:1}
+.player{position:relative;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
+.player iframe,#yt{position:absolute;inset:0;width:100%;height:100%}
+#sub{min-height:3.2em;font-size:18px;padding:10px 12px;border-radius:10px;background:var(--bg);margin-top:10px}
+#log{font-size:13px;color:var(--mut);white-space:pre-wrap;max-height:160px;overflow:auto;margin-top:8px}
+.tog{display:flex;align-items:center;gap:10px;margin:8px 0}.tog input{width:24px;min-height:24px}
+summary{font-weight:600;cursor:pointer;min-height:32px}
+.saved button{margin-top:6px;text-align:left}
+small{color:var(--mut)}
+</style>
+</head>
+<body>
+<h1>Doppiatore</h1>
+<small>Traduce i video YouTube in italiano con Gemini e li legge con la voce dell'iPhone.</small>
+
+<details class="card" id="setBox">
+<summary>Impostazioni</summary>
+<label for="key">Chiave API Gemini (resta solo su questo dispositivo)</label>
+<input id="key" type="password" autocomplete="off" placeholder="AIza...">
+<label for="model">Modello</label>
+<div class="row"><select id="model"><option>gemini-2.5-flash</option></select><button class="sec" id="refresh" style="flex:0 0 auto;width:auto">Aggiorna</button></div>
+<label for="voice">Voce italiana</label>
+<select id="voice"></select>
+<label for="rate">Velocità voce: <span id="rateV">1.1</span></label>
+<input id="rate" type="range" min="0.8" max="1.6" step="0.05" value="1.1">
+<label for="chunk">Durata blocchi di traduzione (minuti)</label>
+<input id="chunk" type="number" min="2" max="30" value="10">
+</details>
+
+<div class="card">
+<label for="url">Link del video YouTube</label>
+<input id="url" type="url" placeholder="https://www.youtube.com/watch?v=...">
+<div class="row">
+<div><label for="from">Da minuto</label><input id="from" type="number" min="0" value="0"></div>
+<div><label for="to">A minuto</label><input id="to" type="number" min="1" value="20"></div>
+</div>
+<div class="row" style="margin-top:12px"><button id="go">Traduci</button><button class="sec" id="stop" disabled>Ferma</button></div>
+<div id="log"></div>
+</div>
+
+<div class="card">
+<div class="player"><div id="yt"></div></div>
+<div class="row" style="margin-top:10px"><button id="play">▶ Avvia doppiaggio</button></div>
+<div class="tog"><input type="checkbox" id="mute" checked><label for="mute" style="margin:0;color:var(--ink)">Audio originale muto</label></div>
+<div class="tog"><input type="checkbox" id="wait" checked><label for="wait" style="margin:0;color:var(--ink)">Metti in pausa il video se la voce è indietro</label></div>
+<div id="sub"><small>Qui compare la frase in italiano.</small></div>
+</div>
+
+<details class="card saved">
+<summary>Video già tradotti</summary>
+<div id="list"></div>
+</details>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){log('Memoria piena: impossibile salvare.')}}};
+const log=m=>{$('log').textContent+=m+'\n';$('log').scrollTop=1e9};
+let player,vid=null,segs=[],idx=0,lastT=0,pending=0,waiting=false,abort=false,voices=[];
+
+// impostazioni ricordate
+$('key').value=store.get('key','');
+$('key').onchange=()=>store.set('key',$('key').value.trim());
+const m0=store.get('model','gemini-2.5-flash');
+$('model').innerHTML=`<option>${m0}</option>`;
+$('model').onchange=()=>store.set('model',$('model').value);
+$('rate').value=store.get('rate',1.1);$('rateV').textContent=$('rate').value;
+$('rate').oninput=()=>{$('rateV').textContent=$('rate').value;store.set('rate',$('rate').value)};
+$('chunk').value=store.get('chunk',10);$('chunk').onchange=()=>store.set('chunk',$('chunk').value);
+if(!$('key').value)$('setBox').open=true;
+
+// voci
+function loadVoices(){
+  voices=speechSynthesis.getVoices().filter(v=>v.lang.toLowerCase().startsWith('it'));
+  const saved=store.get('voice','');
+  $('voice').innerHTML=voices.map((v,i)=>`<option value="${i}" ${v.name===saved?'selected':''}>${v.name.replace(/[<>&]/g,'')}</option>`).join('')||'<option>Voce predefinita</option>';
+}
+loadVoices();speechSynthesis.onvoiceschanged=loadVoices;
+$('voice').onchange=()=>store.set('voice',voices[$('voice').value]?.name||'');
+
+// elenco modelli
+$('refresh').onclick=async()=>{
+  const k=$('key').value.trim();if(!k){log('Inserisci prima la chiave.');return}
+  try{
+    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key='+encodeURIComponent(k));
+    const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);
+    const ms=j.models.filter(m=>m.supportedGenerationMethods?.includes('generateContent')).map(m=>m.name.replace('models/','')).filter(n=>/gemini/.test(n));
+    const cur=$('model').value;
+    $('model').innerHTML=ms.map(n=>`<option ${n===cur?'selected':''}>${n}</option>`).join('');
+    log('Modelli aggiornati: '+ms.length);
+  }catch(e){log('Errore elenco modelli: '+e.message)}
+};
+
+function videoId(u){
+  const m=u.match(/(?:v=|youtu\.be\/|\/live\/|\/shorts\/|\/embed\/)([\w-]{11})/);return m?m[1]:null;
+}
+const fmt=s=>{s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+':':'')+String(m).padStart(h?2:1,'0')+':'+String(x).padStart(2,'0')};
+
+// player YouTube
+window.onYouTubeIframeAPIReady=()=>{
+  player=new YT.Player('yt',{playerVars:{playsinline:1,rel:0},events:{onReady:()=>{const l=store.get('last',null);if(l)openVideo(l)}}});
+};
+function openVideo(id){
+  vid=id;const d=store.get('dub:'+id,{segs:[]});segs=d.segs;idx=0;
+  if(player?.cueVideoById)player.cueVideoById(id);
+  store.set('last',id);renderList();
+  if(segs.length)log(`Video caricato: ${segs.length} frasi tradotte (${fmt(segs[0].t)}–${fmt(segs.at(-1).t)}).`);
+}
+
+// traduzione con Gemini
+async function translate(id,url,s,e){
+  const k=$('key').value.trim(),model=$('model').value;
+  const prompt=`Sei un doppiatore. Ascolta il parlato del video tra ${fmt(s)} e ${fmt(e)}.
+Traducilo in italiano naturale, chiaro e CONCISO, adatto a essere letto ad alta voce nello stesso tempo dell'originale.
+Mantieni in inglese termini tecnici, nomi di servizi e prodotti (es. EC2, S3, CloudWatch, deployment, cluster, instance type), comandi e codice.
+Dividi in frasi di 3-12 secondi. Ignora musica e rumori.
+Rispondi SOLO con un array JSON: [{"t": secondi dall'inizio del video COMPLETO in cui inizia la frase (numero), "it": "testo italiano"}].`;
+  const body={contents:[{parts:[{fileData:{fileUri:url},videoMetadata:{startOffset:s+'s',endOffset:e+'s'}},{text:prompt}]}],
+    generationConfig:{responseMimeType:'application/json',temperature:0.2,mediaResolution:'MEDIA_RESOLUTION_LOW'}};
+  for(let tent=0;tent<4;tent++){
+    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(k)}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j=await r.json().catch(()=>({}));
+    if(r.status===429||r.status===503){log(`Limite o servizio occupato, riprovo tra 30 s (${tent+1}/3)...`);await new Promise(o=>setTimeout(o,30000));if(abort)return[];continue}
+    if(!r.ok)throw new Error(j.error?.message||('HTTP '+r.status));
+    const txt=j.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('')||'[]';
+    let arr=JSON.parse(txt.replace(/^```json|```$/g,'').trim());
+    arr=arr.filter(x=>x&&typeof x.it==='string'&&x.it.trim()).map(x=>({t:Number(x.t)||0,it:x.it.trim()}));
+    // se Gemini ha dato tempi relativi al blocco, li riporto all'inizio del video
+    if(s>60&&arr.length&&Math.max(...arr.map(x=>x.t))<=e-s+5&&Math.min(...arr.map(x=>x.t))<s-5)arr.forEach(x=>x.t+=s);
+    return arr;
+  }
+  throw new Error('Troppi tentativi falliti.');
+}
+
+$('go').onclick=async()=>{
+  const url=$('url').value.trim(),id=videoId(url);
+  if(!$('key').value.trim()){$('setBox').open=true;log('Inserisci la chiave API nelle impostazioni.');return}
+  if(!id){log('Link YouTube non riconosciuto.');return}
+  const from=Math.max(0,+$('from').value)*60,to=Math.max(+$('to').value*60,from+60),step=Math.max(2,+$('chunk').value)*60;
+  if(vid!==id)openVideo(id);
+  abort=false;$('go').disabled=true;$('stop').disabled=false;
+  const full='https://www.youtube.com/watch?v='+id;
+  for(let s=from;s<to&&!abort;s+=step){
+    const e=Math.min(s+step,to);
+    log(`Traduco ${fmt(s)}–${fmt(e)}...`);
+    try{
+      const part=await translate(id,full,s,e);
+      const d=store.get('dub:'+id,{segs:[]});
+      d.segs=d.segs.filter(x=>x.t<s||x.t>=e).concat(part).sort((a,b)=>a.t-b.t);
+      store.set('dub:'+id,d);segs=d.segs;
+      log(`✓ ${part.length} frasi. Puoi già avviare il video.`);
+    }catch(err){log('Errore: '+err.message);break}
+  }
+  $('go').disabled=false;$('stop').disabled=true;renderList();
+};
+$('stop').onclick=()=>{abort=true;log('Fermo dopo il blocco in corso.')};
+
+// riproduzione sincronizzata
+function speak(text){
+  const u=new SpeechSynthesisUtterance(text);u.lang='it-IT';
+  const v=voices[$('voice').value];if(v)u.voice=v;u.rate=+$('rate').value;
+  pending++;
+  u.onend=u.onerror=()=>{pending=Math.max(0,pending-1);if(waiting&&pending===0){waiting=false;player.playVideo()}};
+  speechSynthesis.speak(u);$('sub').textContent=text;
+}
+$('play').onclick=()=>{
+  speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); // sblocca l'audio su iOS
+  if(!player?.playVideo)return;
+  $('mute').checked?player.mute():player.unMute();
+  player.playVideo();
+};
+$('mute').onchange=()=>{if(player?.mute)$('mute').checked?player.mute():player.unMute()};
+
+setInterval(()=>{
+  if(!player?.getCurrentTime||!segs.length)return;
+  const t=player.getCurrentTime(),st=player.getPlayerState();
+  if(Math.abs(t-lastT)>2.5){ // salto avanti/indietro
+    speechSynthesis.cancel();pending=0;waiting=false;
+    idx=segs.findIndex(x=>x.t>=t-0.5);if(idx<0)idx=segs.length;
+  }
+  lastT=t;
+  if(st!==1)return;
+  if(idx<segs.length&&segs[idx].t<=t){
+    if($('wait').checked&&pending>0){waiting=true;player.pauseVideo();return}
+    speak(segs[idx].it);idx++;
+  }
+},200);
+
+function renderList(){
+  const items=Object.keys(localStorage).filter(k=>k.startsWith('dub:'));
+  $('list').innerHTML=items.length?'':'<small>Nessuno per ora.</small>';
+  for(const k of items){
+    const d=store.get(k,{segs:[]}),id=k.slice(4),b=document.createElement('button');
+    b.className='sec';b.textContent=`${id} · ${d.segs.length} frasi · fino a ${d.segs.length?fmt(d.segs.at(-1).t):'0:00'}`;
+    b.onclick=()=>{$('url').value='https://www.youtube.com/watch?v='+id;openVideo(id)};
+    $('list').appendChild(b);
+  }
+}
+renderList();
+}
+</script>
+</body>
+</html>
