@@ -38,7 +38,7 @@ small{color:var(--mut)}
 <label for="key">Chiave API Gemini (resta solo su questo dispositivo)</label>
 <input id="key" type="password" autocomplete="off" placeholder="AIza...">
 <label for="model">Modello</label>
-<div class="row"><select id="model"><option>gemini-2.5-flash</option></select><button class="sec" id="refresh" style="flex:0 0 auto;width:auto">Aggiorna</button></div>
+<div class="row"><select id="model"><option>gemini-3.5-flash-lite</option></select><button class="sec" id="refresh" style="flex:0 0 auto;width:auto">Aggiorna</button></div>
 <label for="voice">Voce italiana</label>
 <select id="voice"></select>
 <label for="rate">Velocità voce: <span id="rateV">1.1</span></label>
@@ -82,7 +82,7 @@ let player,vid=null,segs=[],idx=0,lastT=0,pending=0,waiting=false,abort=false,vo
 // impostazioni ricordate
 $('key').value=store.get('key','');
 $('key').onchange=()=>store.set('key',$('key').value.trim());
-const m0=store.get('model','gemini-2.5-flash');
+const m0=store.get('model','gemini-3.5-flash-lite');
 $('model').innerHTML=`<option>${m0}</option>`;
 $('model').onchange=()=>store.set('model',$('model').value);
 $('rate').value=store.get('rate',1.1);$('rateV').textContent=$('rate').value;
