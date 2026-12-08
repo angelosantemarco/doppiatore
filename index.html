@@ -62,13 +62,18 @@ small{color:var(--mut)}
 <div class="player"><div id="yt"></div></div>
 <div class="row" style="margin-top:10px"><button id="play">▶ Avvia doppiaggio</button></div>
 <div class="tog"><input type="checkbox" id="mute" checked><label for="mute" style="margin:0;color:var(--ink)">Audio originale muto</label></div>
-<div class="tog"><input type="checkbox" id="wait" checked><label for="wait" style="margin:0;color:var(--ink)">Metti in pausa il video se la voce è indietro</label></div>
+<div class="tog"><input type="checkbox" id="wait" checked><label for="wait" style="margin:0;color:var(--ink)">Se la voce è molto indietro, metti in pausa il video</label></div>
+<div class="tog"><input type="checkbox" id="fast" checked><label for="fast" style="margin:0;color:var(--ink)">Accelera la voce quando è indietro</label></div>
+<div class="tog"><input type="checkbox" id="awake" checked><label for="awake" style="margin:0;color:var(--ink)">Tieni lo schermo acceso</label></div>
 <div id="sub"><small>Qui compare la frase in italiano.</small></div>
 </div>
 
 <details class="card saved">
 <summary>Video già tradotti</summary>
 <div id="list"></div>
+<div class="row" style="margin-top:10px"><button class="sec" id="exp">Esporta tutto</button><button class="sec" id="imp">Importa</button></div>
+<input type="file" id="impFile" accept=".json,application/json" hidden>
+<small>Esporta sul PC e importa sull'iPhone (o viceversa) per non ritradurre.</small>
 </details>
 
 <script src="https://www.youtube.com/iframe_api"></script>
@@ -190,6 +195,8 @@ $('stop').onclick=()=>{abort=true;log('Fermo dopo il blocco in corso.')};
 function speak(text){
   const u=new SpeechSynthesisUtterance(text);u.lang='it-IT';
   const v=voices[$('voice').value];if(v)u.voice=v;u.rate=+$('rate').value;
+  // se ci sono frasi in coda, parla più veloce per recuperare
+  if($('fast').checked&&pending>0)u.rate=Math.min(1.9,u.rate+0.2*pending);
   pending++;
   u.onend=u.onerror=()=>{pending=Math.max(0,pending-1);if(waiting&&pending===0){waiting=false;player.playVideo()}};
   speechSynthesis.speak(u);$('sub').textContent=text;
@@ -199,7 +206,16 @@ $('play').onclick=()=>{
   if(!player?.playVideo)return;
   $('mute').checked?player.mute():player.unMute();
   player.playVideo();
+  keepAwake();
 };
+// schermo sempre acceso (iOS 16.4+)
+let lock=null;
+async function keepAwake(){
+  if(!$('awake').checked||!('wakeLock' in navigator)||lock)return;
+  try{lock=await navigator.wakeLock.request('screen');lock.addEventListener('release',()=>lock=null)}catch(e){}
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&player?.getPlayerState?.()===1)keepAwake()});
+$('awake').onchange=()=>{if($('awake').checked)keepAwake();else if(lock){lock.release();lock=null}};
 $('mute').onchange=()=>{if(player?.mute)$('mute').checked?player.mute():player.unMute()};
 
 setInterval(()=>{
@@ -210,9 +226,12 @@ setInterval(()=>{
     idx=segs.findIndex(x=>x.t>=t-0.5);if(idx<0)idx=segs.length;
   }
   lastT=t;
+  // memorizza il titolo del video appena disponibile
+  const title=player.getVideoData?.().title;
+  if(vid&&title){const d=store.get('dub:'+vid,null);if(d&&d.title!==title){d.title=title;store.set('dub:'+vid,d);renderList()}}
   if(st!==1)return;
   if(idx<segs.length&&segs[idx].t<=t){
-    if($('wait').checked&&pending>0){waiting=true;player.pauseVideo();return}
+    if($('wait').checked&&pending>1){waiting=true;player.pauseVideo();return}
     speak(segs[idx].it);idx++;
   }
 },200);
@@ -221,13 +240,35 @@ function renderList(){
   const items=Object.keys(localStorage).filter(k=>k.startsWith('dub:'));
   $('list').innerHTML=items.length?'':'<small>Nessuno per ora.</small>';
   for(const k of items){
-    const d=store.get(k,{segs:[]}),id=k.slice(4),b=document.createElement('button');
-    b.className='sec';b.textContent=`${id} · ${d.segs.length} frasi · fino a ${d.segs.length?fmt(d.segs.at(-1).t):'0:00'}`;
+    const d=store.get(k,{segs:[]}),id=k.slice(4),row=document.createElement('div'),b=document.createElement('button'),x=document.createElement('button');
+    row.className='row';
+    b.className='sec';b.textContent=`${d.title||id} · ${d.segs.length} frasi · fino a ${d.segs.length?fmt(d.segs.at(-1).t):'0:00'}`;
     b.onclick=()=>{$('url').value='https://www.youtube.com/watch?v='+id;openVideo(id)};
-    $('list').appendChild(b);
+    x.className='sec';x.textContent='🗑';x.style.cssText='flex:0 0 auto;width:auto;margin-top:6px';x.setAttribute('aria-label','Elimina');
+    x.onclick=()=>{if(confirm('Eliminare il doppiaggio di "'+(d.title||id)+'"?')){localStorage.removeItem(k);if(vid===id){segs=[];idx=0}renderList()}};
+    row.append(b,x);$('list').appendChild(row);
   }
 }
 renderList();
+
+// esporta / importa
+$('exp').onclick=()=>{
+  const all={};for(const k of Object.keys(localStorage))if(k.startsWith('dub:'))all[k]=store.get(k,null);
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(all)],{type:'application/json'}));
+  a.download='doppiaggi.json';document.body.appendChild(a);a.click();a.remove();
+  log('Esportati '+Object.keys(all).length+' video.');
+};
+$('imp').onclick=()=>$('impFile').click();
+$('impFile').onchange=async()=>{
+  const f=$('impFile').files[0];if(!f)return;
+  try{
+    const all=JSON.parse(await f.text());let n=0;
+    for(const[k,v]of Object.entries(all))if(k.startsWith('dub:')&&Array.isArray(v?.segs)){store.set(k,v);n++}
+    log('Importati '+n+' video.');renderList();if(vid)openVideo(vid);
+  }catch(e){log('File non valido: '+e.message)}
+  $('impFile').value='';
+};
 }
 </script>
 </body>
