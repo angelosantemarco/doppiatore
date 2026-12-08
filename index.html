@@ -49,7 +49,8 @@ small{color:var(--mut)}
 
 <div class="card">
 <label for="url">Link del video YouTube</label>
-<input id="url" type="url" placeholder="https://www.youtube.com/watch?v=...">
+<div class="row"><input id="url" type="url" placeholder="https://www.youtube.com/watch?v=..."><button class="sec" id="load" style="flex:0 0 auto;width:auto">Apri</button></div>
+<small>Con "Traduzione automatica" basta aprire il video e premere ▶ Avvia doppiaggio. Qui sotto puoi invece pre-tradurre un intervallo.</small>
 <div class="row">
 <div><label for="from">Da minuto</label><input id="from" type="number" min="0" value="0"></div>
 <div><label for="to">A minuto</label><input id="to" type="number" min="1" value="20"></div>
@@ -61,6 +62,7 @@ small{color:var(--mut)}
 <div class="card">
 <div class="player"><div id="yt"></div></div>
 <div class="row" style="margin-top:10px"><button id="play">▶ Avvia doppiaggio</button></div>
+<div class="tog"><input type="checkbox" id="auto" checked><label for="auto" style="margin:0;color:var(--ink)"><b>Traduzione automatica</b>: traduce da solo dal punto in cui sei</label></div>
 <div class="tog"><input type="checkbox" id="mute" checked><label for="mute" style="margin:0;color:var(--ink)">Audio originale muto</label></div>
 <div class="tog"><input type="checkbox" id="wait" checked><label for="wait" style="margin:0;color:var(--ink)">Se la voce è molto indietro, metti in pausa il video</label></div>
 <div class="tog"><input type="checkbox" id="fast" checked><label for="fast" style="margin:0;color:var(--ink)">Accelera la voce quando è indietro</label></div>
@@ -163,32 +165,72 @@ Rispondi SOLO con un array JSON: [{"t": secondi dall'inizio del video COMPLETO i
   throw new Error('Troppi tentativi falliti.');
 }
 
+// intervalli già tradotti
+function rangesOf(d){
+  if(d.ranges)return d.ranges;
+  return d.segs.length?[[d.segs[0].t,d.segs.at(-1).t+10]]:[];
+}
+function addRange(d,a,b){
+  const rs=rangesOf(d).concat([[a,b]]).sort((x,y)=>x[0]-y[0]),out=[];
+  for(const x of rs){const l=out.at(-1);if(l&&x[0]<=l[1]+2)l[1]=Math.max(l[1],x[1]);else out.push([...x])}
+  d.ranges=out;
+}
+const coveredUntil=(t)=>{const d=store.get('dub:'+vid,{segs:[]});const x=rangesOf(d).find(r=>r[0]<=t+1&&t<r[1]);return x?x[1]:null};
+let busy=false;
+// traduce [s,e) con ripresa se Gemini si ferma prima; ritorna false se errore
+async function translateRange(id,s,e,step){
+  const full='https://www.youtube.com/watch?v='+id;
+  while(s<e&&!abort){
+    const b=Math.min(s+step,e);
+    log(`Traduco ${fmt(s)}–${fmt(b)}...`);
+    try{
+      const part=(await translate(id,full,s,b)).filter(x=>x.t>=s-5&&x.t<b+5);
+      const d=store.get('dub:'+id,{segs:[]});
+      const end=part.length?Math.max(...part.map(x=>x.t)):b;
+      const cut=part.length&&end<b-45&&end>s+30?end:b;
+      d.segs=d.segs.filter(x=>x.t<s||x.t>=cut).concat(part.filter(x=>x.t<cut)).sort((a,c)=>a.t-c.t);
+      addRange(d,s,cut);
+      store.set('dub:'+id,d);if(id===vid){segs=d.segs;resync()}
+      log(`✓ ${fmt(s)}–${fmt(cut)}: ${part.filter(x=>x.t<cut).length} frasi.`);
+      s=cut;
+    }catch(err){log('Errore: '+err.message);return false}
+  }
+  return true;
+}
+function resync(){const t=player?.getCurrentTime?.()||0;idx=segs.findIndex(x=>x.t>=t-0.5);if(idx<0)idx=segs.length}
+
+$('load').onclick=()=>{const id=videoId($('url').value.trim());if(!id){log('Link YouTube non riconosciuto.');return}openVideo(id);log('Video aperto. Premi ▶ Avvia doppiaggio.')};
+
 $('go').onclick=async()=>{
   const url=$('url').value.trim(),id=videoId(url);
   if(!$('key').value.trim()){$('setBox').open=true;log('Inserisci la chiave API nelle impostazioni.');return}
   if(!id){log('Link YouTube non riconosciuto.');return}
+  if(busy){log('Una traduzione è già in corso, attendi.');return}
   const from=Math.max(0,+$('from').value)*60,to=Math.max(+$('to').value*60,from+60),step=Math.max(2,+$('chunk').value)*60;
   if(vid!==id)openVideo(id);
-  abort=false;$('go').disabled=true;$('stop').disabled=false;
-  const full='https://www.youtube.com/watch?v='+id;
-  let s=from;
-  while(s<to&&!abort){
-    const e=Math.min(s+step,to);
-    log(`Traduco ${fmt(s)}–${fmt(e)}...`);
-    try{
-      const part=(await translate(id,full,s,e)).filter(x=>x.t>=s-5&&x.t<e+5);
-      const d=store.get('dub:'+id,{segs:[]});
-      const end=part.length?Math.max(...part.map(x=>x.t)):e;
-      // se Gemini si è fermato prima della fine del blocco, riparto da lì
-      const cut=part.length&&end<e-45&&end>s+30?end:e;
-      d.segs=d.segs.filter(x=>x.t<s||x.t>=cut).concat(part.filter(x=>x.t<cut)).sort((a,b)=>a.t-b.t);
-      store.set('dub:'+id,d);segs=d.segs;
-      log(`✓ ${fmt(s)}–${fmt(cut)}: ${part.filter(x=>x.t<cut).length} frasi.${cut<e?' Continuo da '+fmt(cut)+'.':''}`);
-      s=cut;
-    }catch(err){log('Errore: '+err.message);break}
-  }
-  $('go').disabled=false;$('stop').disabled=true;renderList();
+  abort=false;busy=true;$('go').disabled=true;$('stop').disabled=false;
+  await translateRange(id,from,to,step);
+  busy=false;$('go').disabled=false;$('stop').disabled=true;renderList();
 };
+// modalità automatica: tiene tradotti i prossimi ~3 minuti
+let autoFail=0,holdForAuto=false;
+setInterval(async()=>{
+  if(!$('auto').checked||busy||!vid||!player?.getCurrentTime||!$('key').value.trim())return;
+  const st=player.getPlayerState();if(st!==1&&!holdForAuto)return;
+  if(Date.now()<autoFail)return;
+  const t=player.getCurrentTime(),cu=coveredUntil(t);
+  if(cu!==null&&cu-t>90)return;           // abbastanza margine
+  const s=cu!==null?cu:Math.max(0,Math.floor(t)-2);
+  const dur=player.getDuration?.()||1e9;if(s>=dur-1)return;
+  const first=cu===null;                   // punto scoperto: blocco breve per partire presto
+  const e=Math.min(dur,s+(first?90:180));
+  if(first&&st===1){holdForAuto=true;player.pauseVideo();$('sub').textContent='Traduco questo punto, un attimo...'}
+  busy=true;abort=false;$('stop').disabled=false;
+  const ok=await translateRange(vid,s,e,180);
+  busy=false;$('stop').disabled=true;renderList();
+  if(!ok)autoFail=Date.now()+60000;
+  if(holdForAuto){holdForAuto=false;resync();player.playVideo()}
+},1000);
 $('stop').onclick=()=>{abort=true;log('Fermo dopo il blocco in corso.')};
 
 // riproduzione sincronizzata
