@@ -128,12 +128,18 @@ function videoId(u){
 const fmt=s=>{s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+':':'')+String(m).padStart(h?2:1,'0')+':'+String(x).padStart(2,'0')};
 
 // player YouTube
-window.onYouTubeIframeAPIReady=()=>{
-  player=new YT.Player('yt',{playerVars:{playsinline:1,rel:0},events:{onReady:()=>{const l=store.get('last',null);if(l)openVideo(l)}}});
-};
+let pendingVid=null;
+function makePlayer(){
+  if(player)return;
+  player=new YT.Player('yt',{playerVars:{playsinline:1,rel:0},events:{onReady:()=>{const l=pendingVid||store.get('last',null);pendingVid=null;if(l)openVideo(l)}}});
+}
+window.onYouTubeIframeAPIReady=makePlayer;
+// se la libreria YouTube era già pronta prima di questo codice, crea comunque il player
+if(window.YT&&YT.loaded)makePlayer();
+else{const w=setInterval(()=>{if(window.YT&&YT.Player&&YT.loaded){clearInterval(w);makePlayer()}},300)}
 function openVideo(id){
   vid=id;const d=store.get('dub:'+id,{segs:[]});segs=d.segs;idx=0;
-  if(player?.cueVideoById)player.cueVideoById(id);
+  if(player?.cueVideoById)player.cueVideoById(id);else pendingVid=id;
   store.set('last',id);renderList();
   if(segs.length)log(`Video caricato: ${segs.length} frasi tradotte (${fmt(segs[0].t)}–${fmt(segs.at(-1).t)}).`);
 }
