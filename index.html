@@ -186,6 +186,10 @@ Rispondi SOLO con un array JSON: [{"t": secondi dall'inizio del video COMPLETO i
     arr=arr.filter(x=>x&&typeof x.it==='string'&&x.it.trim()).map(x=>({t:Number(x.t)||0,it:x.it.trim()}));
     // se Gemini ha dato tempi relativi al blocco, li riporto all'inizio del video
     if(s>60&&arr.length&&Math.max(...arr.map(x=>x.t))<=e-s+5&&Math.min(...arr.map(x=>x.t))<s-5)arr.forEach(x=>x.t+=s);
+    if(!arr.length){
+      if(mi<models.length-1){log(`${model}: nessuna frase ricevuta, provo ${models[mi+1]}...`);mi++;continue}
+      throw new Error('Gemini non riesce a sentire il parlato in questo punto. Succede con i video molto lunghi (oltre 1-2 ore): prova un punto più vicino all\'inizio o un video più corto.');
+    }
     return arr;
   }
   throw new Error('Troppi tentativi falliti.');
