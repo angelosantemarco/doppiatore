@@ -50,6 +50,8 @@ small{color:var(--mut)}
 <div class="card">
 <label for="url">Link del video YouTube</label>
 <div class="row"><input id="url" type="url" placeholder="https://www.youtube.com/watch?v=..."><button class="sec" id="load" style="flex:0 0 auto;width:auto">Apri</button></div>
+<label for="startAt">Parti da (minuti, oppure ore:minuti:secondi)</label>
+<input id="startAt" inputmode="decimal" placeholder="es. 87  oppure  1:27:00  (vuoto = dall'inizio)">
 <small>Premi <b>Apri</b>, poi <b>▶ Avvia doppiaggio</b>: la traduzione parte da sola dal punto in cui sei.</small>
 <details style="margin-top:10px"><summary>Pre-traduci un intervallo (facoltativo)</summary>
 <div class="row">
@@ -122,6 +124,12 @@ $('refresh').onclick=async()=>{
   }catch(e){log('Errore elenco modelli: '+e.message)}
 };
 
+// "87" = minuto 87; "1:27:00" = h:m:s; "27:30" = m:s
+function parseStart(v){
+  v=(v||'').trim().replace(',','.');if(!v)return null;
+  if(v.includes(':')){const p=v.split(':').map(Number);if(p.some(isNaN))return null;return p.reduce((a,x)=>a*60+x,0)}
+  const n=Number(v);return isNaN(n)?null:Math.max(0,n*60);
+}
 function videoId(u){
   const m=u.match(/(?:v=|youtu\.be\/|\/live\/|\/shorts\/|\/embed\/)([\w-]{11})/);return m?m[1]:null;
 }
@@ -261,6 +269,8 @@ $('play').onclick=()=>{
   speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); // sblocca l'audio su iOS
   if(!player?.playVideo)return;
   $('mute').checked?player.mute():player.unMute();
+  const st=parseStart($('startAt').value);
+  if(st!==null){player.seekTo(st,true);$('startAt').value='';log('Parto da '+fmt(st)+'.')}
   player.playVideo();
   keepAwake();
 };
