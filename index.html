@@ -231,7 +231,7 @@ setInterval(async()=>{
   busy=true;abort=false;$('stop').disabled=false;
   const ok=await translateRange(vid,s,e,180);
   busy=false;$('stop').disabled=true;renderList();
-  if(!ok)autoFail=Date.now()+60000;
+  if(!ok){autoFail=Date.now()+60000;$('sub').textContent='⚠ Non riesco a tradurre questo punto (vedi messaggio sopra). Riprovo tra 1 minuto.'}
   if(holdForAuto){holdForAuto=false;resync();player.playVideo()}
 },1000);
 $('stop').onclick=()=>{abort=true;log('Fermo dopo il blocco in corso.')};
